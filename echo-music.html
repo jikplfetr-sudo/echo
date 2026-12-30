@@ -53,6 +53,7 @@ const $=id=>document.getElementById(id), au=$('au'), view=$('view');
 let queue=[], pos=-1, page=0;
 let lib={likes:[],artists:[]};
 try{lib=JSON.parse(localStorage.echo)||lib}catch(e){}
+lib.history=lib.history||[];lib.skips=lib.skips||[];
 const save=()=>{try{localStorage.echo=JSON.stringify(lib)}catch(e){}};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 async function get(path){
@@ -60,12 +61,13 @@ async function get(path){
   if(!r.ok) throw new Error(r.status);
   return (await r.json()).data||[];
 }
-const slim=t=>({id:t.id,title:t.title,who:t.user.name,uid:t.user.id,img:t.artwork?.['150x150']||'',dl:!!t.is_downloadable});
+const slim=t=>({id:t.id,title:t.title,who:t.user.name,uid:t.user.id,img:t.artwork?.['150x150']||'',dl:!!t.is_downloadable,genre:t.genre||'',mood:t.mood||''});
 
-function tracks(list,box){
+function tracks(list,box,from=0){
   if(!list.length){box.innerHTML='<p class="msg">Пока пусто.</p>';return}
-  box.innerHTML='';
-  list.forEach((t,i)=>{
+  if(!from) box.innerHTML='';
+  list.slice(from).forEach((t,n)=>{
+    const i=from+n;
     const d=document.createElement('div');d.className='row';
     const liked=lib.likes.some(x=>x.id===t.id);
     d.innerHTML=`<img src="${esc(t.img)}" alt="" loading="lazy">
@@ -109,13 +111,71 @@ function chips(box,list){
     b.onclick=()=>artist(a.id,a.name);box.append(b);
   });
 }
+let feed=[], busy=false, seen=new Set();
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+function taste(){
+  const g={},m={},a={};
+  const add=(t,w)=>{
+    if(t.genre) g[t.genre]=(g[t.genre]||0)+w;
+    if(t.mood) m[t.mood]=(m[t.mood]||0)+w;
+    a[t.uid]=(a[t.uid]||0)+w;
+  };
+  lib.likes.forEach(t=>add(t,3));
+  lib.history.forEach(t=>add(t,1));
+  lib.artists.forEach(x=>a[x.id]=(a[x.id]||0)+4);
+  return {g,m,a};
+}
+const top=(o,n)=>Object.keys(o).sort((x,y)=>o[y]-o[x]).slice(0,n);
+async function more(){
+  if(busy) return;
+  busy=true;
+  const {g,m,a}=taste();
+  const trend=extra=>'/tracks/trending?limit=50&time='+pick(['week','month','year','allTime'])+extra;
+  const paths=top(g,3).map(x=>trend('&genre='+encodeURIComponent(x)));
+  const fans=top(a,8).sort(()=>Math.random()-.5).slice(0,3);
+  fans.forEach(id=>paths.push(`/users/${encodeURIComponent(id)}/tracks?limit=20`));
+  paths.push(trend(''),'/tracks/trending/underground?limit=30');
+  const res=await Promise.allSettled(paths.map(get));
+  const known=new Set([...lib.likes,...lib.history].map(t=>t.id).concat(lib.skips));
+  const sum=o=>Object.values(o).reduce((x,y)=>x+y,0)||1;
+  const gs=sum(g), ms=sum(m), as=sum(a);
+  const found=[];
+  res.forEach(r=>{
+    if(r.status!=='fulfilled') return;
+    r.value.forEach(x=>{
+      if(x.is_streamable===false||seen.has(x.id)||known.has(x.id)) return;
+      seen.add(x.id);
+      const t=slim(x);
+      t.score=4*(g[t.genre]||0)/gs+2*(m[t.mood]||0)/ms+3*(a[t.uid]||0)/as+Math.random();
+      found.push(t);
+    });
+  });
+  found.sort((x,y)=>y.score-x.score);
+  const per={}, batch=found.filter(t=>(per[t.uid]=(per[t.uid]||0)+1)<=2).slice(0,20);
+  const from=feed.length;
+  feed.push(...batch);
+  const box=$('feed');
+  if(box){
+    if(batch.length) tracks(feed,box,from);
+    else if(!from) box.innerHTML='<p class="msg">Не удалось подобрать музыку. Проверьте интернет и нажмите «Обновить».</p>';
+  }
+  busy=false;
+}
+function home(){
+  view.innerHTML='<h2>Ваш поток</h2><button id="go">▶ Включить поток</button> <button id="fresh">Обновить</button><div id="feed"></div>';
+  $('go').onclick=()=>{if(feed.length){queue=feed;start(0)}};
+  $('fresh').onclick=()=>{if(busy) return;feed=[];seen=new Set();$('feed').innerHTML='<p class="msg">Подбираю…</p>';more()};
+  if(feed.length) tracks(feed,$('feed'));
+  else{$('feed').innerHTML='<p class="msg">Подбираю…</p>';more()}
+}
+addEventListener('scroll',()=>{
+  if($('feed')&&feed.length&&innerHeight+scrollY>document.body.scrollHeight-600) more();
+});
 function show(tab){
   page++;
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
-  if(tab==='home'){
-    view.innerHTML='<h2>Сейчас популярно</h2><div id="list"></div>';
-    load('/tracks/trending?limit=30',$('list'));
-  }else if(tab==='search'){
+  if(tab==='home') home();
+  else if(tab==='search'){
     view.innerHTML='<input type="search" id="q" placeholder="Трек или исполнитель" aria-label="Поиск"><div id="people"></div><div id="list"></div>';
     let timer;
     $('q').oninput=e=>{
@@ -140,9 +200,12 @@ function show(tab){
     tracks([...lib.likes],$('list'));
   }
 }
+let now=null, counted=false;
 function start(i){
   if(i<0||i>=queue.length) return;
   pos=i;const t=queue[i];
+  now=t;counted=false;
+  if(queue===feed&&pos>=feed.length-4) more();
   au.src=`${API}/tracks/${encodeURIComponent(t.id)}/stream?${APP}`;
   au.play().catch(()=>{});
   $('title').textContent=t.title;$('who').textContent=t.who;$('cover').src=t.img;
@@ -150,10 +213,19 @@ function start(i){
 }
 $('play').onclick=()=>{if(au.src) au.paused?au.play():au.pause()};
 $('prev').onclick=()=>start(pos-1);
-$('next').onclick=au.onended=()=>start(pos+1);
+au.onended=()=>start(pos+1);
+$('next').onclick=()=>{
+  if(now&&!counted&&au.currentTime<15){lib.skips=[now.id,...lib.skips].slice(0,200);save()}
+  start(pos+1);
+};
 au.onplay=()=>$('play').textContent='⏸';
 au.onpause=()=>$('play').textContent='▶';
-au.ontimeupdate=()=>{if(au.duration) $('seek').value=au.currentTime/au.duration*100};
+au.ontimeupdate=()=>{
+  if(now&&!counted&&au.currentTime>30){
+    counted=true;
+    lib.history=[now,...lib.history.filter(x=>x.id!==now.id)].slice(0,100);save();
+  }
+  if(au.duration) $('seek').value=au.currentTime/au.duration*100};
 $('seek').oninput=e=>{if(au.duration) au.currentTime=e.target.value/100*au.duration};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 show('home');
