@@ -34,7 +34,11 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
             <application android:label="Эхо" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <service android:name=".PlayerService" android:foregroundServiceType="mediaPlayback" android:exported="false"/>
               <activity android:name=".MainActivity" android:exported="true"
                   android:configChanges="orientation|screenSize|uiMode|keyboardHidden">
                 <intent-filter>
@@ -60,6 +64,13 @@ jobs:
               web.getSettings().setJavaScriptEnabled(true);
               web.getSettings().setDomStorageEnabled(true);
               web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              PlayerService.web = web;
+              web.addJavascriptInterface(new Object() {
+                @JavascriptInterface public void update(String title, String who, boolean playing) {
+                  startForegroundService(new android.content.Intent(MainActivity.this, PlayerService.class)
+                    .putExtra("title", title).putExtra("who", who).putExtra("playing", playing));
+                }
+              }, "Android");
               web.setDownloadListener((url, agent, disposition, type, length) -> {
                 String name = URLUtil.guessFileName(url, disposition, type);
                 DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
@@ -74,6 +85,80 @@ jobs:
               } catch (java.io.IOException e) { throw new RuntimeException(e); }
               setContentView(web);
             }
+            @Override protected void onDestroy() {
+              PlayerService.web = null;
+              stopService(new android.content.Intent(this, PlayerService.class));
+              super.onDestroy();
+            }
+          }
+          EOF
+          cat > app/src/main/java/app/echo/PlayerService.java <<'EOF'
+          package app.echo;
+          import android.app.*;
+          import android.content.*;
+          import android.media.MediaMetadata;
+          import android.media.session.*;
+          import android.os.*;
+          import android.webkit.WebView;
+
+          public class PlayerService extends Service {
+            static WebView web;
+            MediaSession session;
+            PowerManager.WakeLock lock;
+            void press(String js) { if (web != null) web.evaluateJavascript(js, null); }
+            @Override public void onCreate() {
+              getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("play", "Музыка", NotificationManager.IMPORTANCE_LOW));
+              lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "echo:play");
+              session = new MediaSession(this, "echo");
+              session.setCallback(new MediaSession.Callback() {
+                @Override public void onPlay() { press("au.play()"); }
+                @Override public void onPause() { press("au.pause()"); }
+                @Override public void onSkipToNext() { press("$('next').click()"); }
+                @Override public void onSkipToPrevious() { press("$('prev').click()"); }
+              });
+              session.setActive(true);
+            }
+            Notification.Action button(int icon, String name, int code) {
+              PendingIntent p = PendingIntent.getService(this, code,
+                new Intent(this, PlayerService.class).setAction(name), PendingIntent.FLAG_IMMUTABLE);
+              return new Notification.Action.Builder(icon, name, p).build();
+            }
+            @Override public int onStartCommand(Intent i, int flags, int id) {
+              if (i == null) return START_NOT_STICKY;
+              String a = i.getAction();
+              if (a != null) {
+                if (a.equals("prev")) press("$('prev').click()");
+                else if (a.equals("next")) press("$('next').click()");
+                else press("$('play').click()");
+                return START_NOT_STICKY;
+              }
+              String title = i.getStringExtra("title"), who = i.getStringExtra("who");
+              boolean playing = i.getBooleanExtra("playing", false);
+              if (playing && !lock.isHeld()) lock.acquire(3600000);
+              if (!playing && lock.isHeld()) lock.release();
+              session.setMetadata(new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, who).build());
+              session.setPlaybackState(new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                  | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                  PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f).build());
+              startForeground(1, new Notification.Builder(this, "play")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(title).setContentText(who)
+                .setContentIntent(PendingIntent.getActivity(this, 0,
+                  new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE))
+                .addAction(button(android.R.drawable.ic_media_previous, "prev", 1))
+                .addAction(button(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, "toggle", 2))
+                .addAction(button(android.R.drawable.ic_media_next, "next", 3))
+                .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0, 1, 2))
+                .build());
+              return START_NOT_STICKY;
+            }
+            @Override public void onDestroy() { if (lock.isHeld()) lock.release(); session.release(); }
+            @Override public IBinder onBind(Intent i) { return null; }
           }
           EOF
       - run: gradle assembleDebug
