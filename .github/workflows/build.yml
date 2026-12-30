@@ -1,0 +1,83 @@
+name: APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/app/echo app/src/main/assets
+          cp echo-music.html app/src/main/assets/index.html
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.0' }
+          android {
+            namespace 'app.echo'
+            compileSdk 35
+            defaultConfig { applicationId 'app.echo'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Эхо" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|uiMode|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/app/echo/MainActivity.java <<'EOF'
+          package app.echo;
+          import android.app.*;
+          import android.os.*;
+          import android.net.Uri;
+          import android.webkit.*;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              WebView web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              web.setDownloadListener((url, agent, disposition, type, length) -> {
+                String name = URLUtil.guessFileName(url, disposition, type);
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                getSystemService(DownloadManager.class).enqueue(r);
+                Toast.makeText(this, "Скачиваю: " + name, Toast.LENGTH_SHORT).show();
+              });
+              try (java.io.InputStream in = getAssets().open("index.html")) {
+                String html = new String(in.readAllBytes(), "UTF-8");
+                web.loadDataWithBaseURL("https://echo.local/", html, "text/html", "UTF-8", null);
+              } catch (java.io.IOException e) { throw new RuntimeException(e); }
+              setContentView(web);
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: echo-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
