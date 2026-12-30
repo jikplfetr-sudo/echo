@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Эхо — музыка</title>
-<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600&family=Onest:wght@400;600&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:light;--bg:#eef0fb;--card:#fff;--ink:#1b1640;--dim:#66628a;--acc:#4a35e8;--hot:#ffb3d1}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17122e;--card:#231c45;--ink:#f2efff;--dim:#aaa3d0;--acc:#9c8cff;--hot:#7a2e57}}
@@ -57,7 +56,7 @@ lib.history=lib.history||[];lib.skips=lib.skips||[];
 const save=()=>{try{localStorage.echo=JSON.stringify(lib)}catch(e){}};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 async function get(path){
-  const r=await fetch(API+path+(path.includes('?')?'&':'?')+APP);
+  const r=await fetch(API+path+(path.includes('?')?'&':'?')+APP,{signal:AbortSignal.timeout(8000)});
   if(!r.ok) throw new Error(r.status);
   return (await r.json()).data||[];
 }
@@ -111,7 +110,7 @@ function chips(box,list){
     b.onclick=()=>artist(a.id,a.name);box.append(b);
   });
 }
-let feed=[], busy=false, seen=new Set();
+let feed=[], last=0, busy=false, seen=new Set();
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 function taste(){
   const g={},m={},a={};
@@ -130,9 +129,9 @@ async function more(){
   if(busy) return;
   busy=true;
   const {g,m,a}=taste();
-  const trend=extra=>'/tracks/trending?limit=50&time='+pick(['week','month','year','allTime'])+extra;
-  const paths=best(g,3).map(x=>trend('&genre='+encodeURIComponent(x)));
-  const fans=best(a,8).sort(()=>Math.random()-.5).slice(0,3);
+  const trend=extra=>'/tracks/trending?limit=25&time='+pick(['week','month','year','allTime'])+extra;
+  const paths=best(g,2).map(x=>trend('&genre='+encodeURIComponent(x)));
+  const fans=best(a,8).sort(()=>Math.random()-.5).slice(0,2);
   fans.forEach(id=>paths.push(`/users/${encodeURIComponent(id)}/tracks?limit=20`));
   paths.push(trend(''),'/tracks/trending/underground?limit=30');
   const res=await Promise.allSettled(paths.map(get));
@@ -159,7 +158,7 @@ async function more(){
     if(batch.length) tracks(feed,box,from);
     else if(!from) box.innerHTML='<p class="msg">Не удалось подобрать музыку. Проверьте интернет и нажмите «Обновить».</p>';
   }
-  busy=false;
+  busy=false;last=Date.now();
 }
 function home(){
   view.innerHTML='<h2>Ваш поток</h2><button id="go">▶ Включить поток</button> <button id="fresh">Обновить</button><div id="feed"></div>';
@@ -169,7 +168,7 @@ function home(){
   else{$('feed').innerHTML='<p class="msg">Подбираю…</p>';more()}
 }
 addEventListener('scroll',()=>{
-  if($('feed')&&feed.length&&innerHeight+scrollY>document.body.scrollHeight-600) more();
+  if($('feed')&&feed.length&&Date.now()-last>5000&&innerHeight+scrollY>document.body.scrollHeight-600) more();
 });
 function show(tab){
   page++;
@@ -213,10 +212,28 @@ function start(i){
 }
 $('play').onclick=()=>{if(au.src) au.paused?au.play():au.pause()};
 $('prev').onclick=()=>start(pos-1);
-au.onended=()=>start(pos+1);
+let fails=0;
+async function forward(){
+  if(pos+1<queue.length) return start(pos+1);
+  if(queue!==feed){
+    const i=feed.findIndex(t=>!lib.history.some(h=>h.id===t.id));
+    queue=feed;
+    if(i>=0) return start(i);
+    pos=feed.length-1;
+  }
+  for(let n=0;n<50&&busy;n++) await new Promise(r=>setTimeout(r,200));
+  if(pos+1>=feed.length) await more();
+  start(pos+1);
+}
+au.onended=forward;
+au.onerror=()=>{if(++fails<=3) forward()};
+const notify=()=>{if(window.Android&&now) Android.update(now.title,now.who,!au.paused)};
+au.addEventListener('play',notify);
+au.addEventListener('pause',notify);
+au.addEventListener('playing',()=>fails=0);
 $('next').onclick=()=>{
   if(now&&!counted&&au.currentTime<15){lib.skips=[now.id,...lib.skips].slice(0,200);save()}
-  start(pos+1);
+  forward();
 };
 au.onplay=()=>$('play').textContent='⏸';
 au.onpause=()=>$('play').textContent='▶';
