@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Эхо — музыка</title>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600&family=Onest:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef0fb;--card:#fff;--ink:#1b1640;--dim:#66628a;--acc:#4a35e8;--hot:#ffb3d1}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17122e;--card:#231c45;--ink:#f2efff;--dim:#aaa3d0;--acc:#9c8cff;--hot:#7a2e57}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Onest,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 210px}
+main{max-width:760px;margin:auto;padding:16px}
+h1,h2{font-family:Unbounded,system-ui,sans-serif;margin:8px 0 16px}
+h1{font-size:30px}h2{font-size:18px}
+button,input,a.btn{font:inherit;color:inherit;border:0;border-radius:12px;background:var(--card);padding:10px 12px;text-decoration:none;cursor:pointer}
+input[type=search]{width:100%;padding:14px}
+:focus-visible{outline:3px solid var(--acc)}
+.row{display:flex;align-items:center;gap:8px;padding:8px 0}
+.row img,#cover{width:52px;height:52px;border-radius:8px;object-fit:cover;background:var(--hot)}
+.info{flex:1;min-width:0;cursor:pointer}
+.info b,.info span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.info span{color:var(--dim);font-size:13px}
+.row button,.row a.btn{padding:8px 10px}
+#bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);padding:10px 14px calc(10px + env(safe-area-inset-bottom));box-shadow:0 -1px 0 var(--acc)}
+#bar .row{max-width:760px;margin:auto}
+#seek{width:100%;accent-color:var(--acc)}
+nav{display:flex;justify-content:space-around;max-width:760px;margin:auto}
+nav button.on{background:var(--acc);color:var(--bg)}
+.msg{color:var(--dim)}
+</style>
+</head>
+<body>
+<main>
+<h1>Эхо</h1>
+<div id="view"></div>
+</main>
+<div id="bar">
+ <div class="row">
+  <img id="cover" alt="">
+  <div class="info"><b id="title">Выберите трек</b><span id="who"></span></div>
+  <button id="prev" aria-label="Назад">⏮</button>
+  <button id="play" aria-label="Играть или пауза">▶</button>
+  <button id="next" aria-label="Вперёд">⏭</button>
+ </div>
+ <input id="seek" type="range" min="0" max="100" value="0" aria-label="Перемотка">
+ <nav><button data-t="home">Главная</button><button data-t="search">Поиск</button><button data-t="lib">Библиотека</button></nav>
+</div>
+<audio id="au"></audio>
+<script>
+const API='https://api.audius.co/v1', APP='app_name=EchoPlayer';
+const $=id=>document.getElementById(id), au=$('au'), view=$('view');
+let queue=[], pos=-1, page=0;
+let lib={likes:[],artists:[]};
+try{lib=JSON.parse(localStorage.echo)||lib}catch(e){}
+const save=()=>{try{localStorage.echo=JSON.stringify(lib)}catch(e){}};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+async function get(path){
+  const r=await fetch(API+path+(path.includes('?')?'&':'?')+APP);
+  if(!r.ok) throw new Error(r.status);
+  return (await r.json()).data||[];
+}
+const slim=t=>({id:t.id,title:t.title,who:t.user.name,uid:t.user.id,img:t.artwork?.['150x150']||'',dl:!!t.is_downloadable});
+
+function tracks(list,box){
+  if(!list.length){box.innerHTML='<p class="msg">Пока пусто.</p>';return}
+  box.innerHTML='';
+  list.forEach((t,i)=>{
+    const d=document.createElement('div');d.className='row';
+    const liked=lib.likes.some(x=>x.id===t.id);
+    d.innerHTML=`<img src="${esc(t.img)}" alt="" loading="lazy">
+      <div class="info" tabindex="0" role="button"><b>${esc(t.title)}</b><span>${esc(t.who)}</span></div>
+      <button class="art" aria-label="Исполнитель">👤</button>
+      <button class="like" aria-label="В библиотеку">${liked?'♥':'♡'}</button>
+      ${t.dl?`<a class="btn" aria-label="Скачать" target="_blank" rel="noopener" href="${API}/tracks/${encodeURIComponent(t.id)}/download?${APP}">⬇</a>`:''}`;
+    d.querySelector('img').onclick=d.querySelector('.info').onclick=()=>{queue=list;start(i)};
+    d.querySelector('.info').onkeydown=e=>{if(e.key==='Enter')e.target.click()};
+    d.querySelector('.art').onclick=()=>artist(t.uid,t.who);
+    d.querySelector('.like').onclick=e=>{
+      const k=lib.likes.findIndex(x=>x.id===t.id);
+      k<0?lib.likes.unshift(t):lib.likes.splice(k,1);
+      e.target.textContent=k<0?'♥':'♡';save();
+    };
+    box.append(d);
+  });
+}
+async function load(path,box){
+  const my=page;
+  box.innerHTML='<p class="msg">Загрузка…</p>';
+  try{
+    const data=await get(path);
+    if(my===page) tracks(data.filter(t=>t.is_streamable!==false).map(slim),box);
+  }catch(e){box.innerHTML='<p class="msg">Не удалось загрузить музыку. Проверьте интернет и откройте файл в Chrome или Safari.</p>'}
+}
+function artist(id,name){
+  page++;
+  const on=()=>lib.artists.some(a=>a.id===id);
+  view.innerHTML=`<h2>${esc(name)}</h2><button id="follow"></button><div id="list"></div>`;
+  const f=$('follow'), label=()=>f.textContent=on()?'Вы подписаны':'Подписаться';
+  f.onclick=()=>{on()?lib.artists=lib.artists.filter(a=>a.id!==id):lib.artists.push({id,name});save();label()};
+  label();
+  load(`/users/${encodeURIComponent(id)}/tracks?limit=30`,$('list'));
+  scrollTo(0,0);
+}
+function chips(box,list){
+  list.forEach(a=>{
+    const b=document.createElement('button');
+    b.textContent=a.name;b.style.margin='0 8px 8px 0';
+    b.onclick=()=>artist(a.id,a.name);box.append(b);
+  });
+}
+function show(tab){
+  page++;
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+  if(tab==='home'){
+    view.innerHTML='<h2>Сейчас популярно</h2><div id="list"></div>';
+    load('/tracks/trending?limit=30',$('list'));
+  }else if(tab==='search'){
+    view.innerHTML='<input type="search" id="q" placeholder="Трек или исполнитель" aria-label="Поиск"><div id="people"></div><div id="list"></div>';
+    let timer;
+    $('q').oninput=e=>{
+      clearTimeout(timer);
+      const q=e.target.value.trim();
+      timer=setTimeout(async()=>{
+        const my=++page, people=$('people'), list=$('list');
+        if(!people) return;
+        people.innerHTML=list.innerHTML='';
+        if(!q) return;
+        load('/tracks/search?limit=30&query='+encodeURIComponent(q),list);
+        try{
+          const u=await get('/users/search?limit=6&query='+encodeURIComponent(q));
+          if(my!==page||!u.length) return;
+          people.innerHTML='<h2>Исполнители</h2>';chips(people,u);
+        }catch(err){}
+      },400);
+    };
+  }else{
+    view.innerHTML='<h2>Мои исполнители</h2><div id="people"></div><h2>Любимые треки</h2><div id="list"></div>';
+    chips($('people'),lib.artists);
+    tracks([...lib.likes],$('list'));
+  }
+}
+function start(i){
+  if(i<0||i>=queue.length) return;
+  pos=i;const t=queue[i];
+  au.src=`${API}/tracks/${encodeURIComponent(t.id)}/stream?${APP}`;
+  au.play().catch(()=>{});
+  $('title').textContent=t.title;$('who').textContent=t.who;$('cover').src=t.img;
+  if('mediaSession' in navigator) navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.who});
+}
+$('play').onclick=()=>{if(au.src) au.paused?au.play():au.pause()};
+$('prev').onclick=()=>start(pos-1);
+$('next').onclick=au.onended=()=>start(pos+1);
+au.onplay=()=>$('play').textContent='⏸';
+au.onpause=()=>$('play').textContent='▶';
+au.ontimeupdate=()=>{if(au.duration) $('seek').value=au.currentTime/au.duration*100};
+$('seek').oninput=e=>{if(au.duration) au.currentTime=e.target.value/100*au.duration};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+show('home');
+</script>
+</body>
+</html>
