@@ -125,14 +125,14 @@ function taste(){
   lib.artists.forEach(x=>a[x.id]=(a[x.id]||0)+4);
   return {g,m,a};
 }
-const top=(o,n)=>Object.keys(o).sort((x,y)=>o[y]-o[x]).slice(0,n);
+const best=(o,n)=>Object.keys(o).sort((x,y)=>o[y]-o[x]).slice(0,n);
 async function more(){
   if(busy) return;
   busy=true;
   const {g,m,a}=taste();
   const trend=extra=>'/tracks/trending?limit=50&time='+pick(['week','month','year','allTime'])+extra;
-  const paths=top(g,3).map(x=>trend('&genre='+encodeURIComponent(x)));
-  const fans=top(a,8).sort(()=>Math.random()-.5).slice(0,3);
+  const paths=best(g,3).map(x=>trend('&genre='+encodeURIComponent(x)));
+  const fans=best(a,8).sort(()=>Math.random()-.5).slice(0,3);
   fans.forEach(id=>paths.push(`/users/${encodeURIComponent(id)}/tracks?limit=20`));
   paths.push(trend(''),'/tracks/trending/underground?limit=30');
   const res=await Promise.allSettled(paths.map(get));
